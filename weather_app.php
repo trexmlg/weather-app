@@ -1,5 +1,4 @@
 <?php
-<?php
 function get_forecast($city){
     $url = "https://emo.lv/weather-api/forecast/?city=" . urlencode($city);
     $ctx = stream_context_create(['http'=>['timeout'=>5,'header'=>"User-Agent: VTDT-Sky/1.0\r\n"]]);
@@ -27,6 +26,12 @@ $now_press = $now['pressure'] ?? ($now['main']['pressure'] ?? null);
 $visibility = $resp['visibility'] ?? $now['visibility'] ?? null;
 $aqi = $resp['air_quality'] ?? $resp['aqi'] ?? null;
 $wind_kmh = is_null($now_wind) ? null : round($now_wind * 3.6,1);
+/**
+ * Formats a timestamp or date string to a human-readable time (e.g., "08:00 AM").
+ * @param mixed $v Timestamp (int) or date string.
+ * @param int $tz Timezone offset in seconds.
+ * @return string Formatted time or '—' if invalid.
+ */
 function fmt_time($v,$tz=0){ if(!$v) return '—'; if(is_numeric($v)) return date('h:i A',intval($v)+intval($tz)); $t=strtotime((string)$v); return $t?date('h:i A',$t+intval($tz)):'—'; }
 ?>
 <!doctype html>
@@ -35,12 +40,19 @@ function fmt_time($v,$tz=0){ if(!$v) return '—'; if(is_numeric($v)) return dat
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>Laikapstākļi — <?php echo esc(ucfirst($q)); ?></title>
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="style.css">
 </head>
 <body>
     <main class="container">
         <header class="topbar">
             <div class="logo">VTDT Sky</div>
+
+            <!-- theme buttons -->
+            <div class="theme-controls">
+                <button type="button" id="theme-light" class="theme-btn" aria-pressed="false">Light</button>
+                <button type="button" id="theme-dark"  class="theme-btn" aria-pressed="false">Dark</button>
+            </div>
+
             <form class="searchbar" method="get">
                 <input name="city" placeholder="Pilsēta, valsts (piem. cesis,latvia)" value="<?php echo esc($q); ?>">
                 <button type="submit">Meklēt</button>
@@ -64,8 +76,7 @@ function fmt_time($v,$tz=0){ if(!$v) return '—'; if(is_numeric($v)) return dat
 
             <div class="now-right">
                 <div class="place"><?php echo esc($place['name'] ?? $q); ?>, <?php echo esc($place['country'] ?? ''); ?></div>
-                <div class="local">Lokālais laiks: <?php echo date('H:i, d.m.Y'); ?></div>
-                <div class="wind">Vējš: <?php echo is_null($wind_kmh) ? '—' : esc($wind_kmh) . ' km/h'; ?></div>
+                <div class="local">Lokālais laiks: <?php echo date('H:i, d.m.Y', time() + intval($tz)); ?></div>
             </div>
         </section>
 
@@ -73,7 +84,7 @@ function fmt_time($v,$tz=0){ if(!$v) return '—'; if(is_numeric($v)) return dat
             <div class="info-box card">
                 <div class="icon">💨</div>
                 <div class="title">Vējš</div>
-                <div class="val"><?php echo is_null($wind_kmh) ? '—' : esc($wind_kmh) . ' km/h'; ?></div>
+                <div class="val"><?php echo is_null($now_wind) ? '—' : esc(round($now_wind * 3.6,1)) . ' km/h'; ?></div>
                 <div class="sub">Avots: API</div>
             </div>
 
@@ -103,8 +114,17 @@ function fmt_time($v,$tz=0){ if(!$v) return '—'; if(is_numeric($v)) return dat
                     <div class="ico">🌅</div>
                     <div class="tit">Saullēkts</div>
                     <div class="tim"><?php echo fmt_time($sunrise,$tz); ?></div>
-                    <div class="arc"><span class="fill" style="width:40%"></span></div>
+                    <?php
+                        $now_time = time() + intval($tz);
+                        if ($sunrise && $sunset && $sunset > $sunrise) {
+                            $arc_percent = ($now_time < $sunrise) ? 0 : (($now_time > $sunset) ? 100 : round(100 * (($now_time - $sunrise) / ($sunset - $sunrise)), 1));
+                        } else {
+                            $arc_percent = 0;
+                        }
+                    ?>
+                    <div class="arc"><span class="fill" style="width:<?php echo esc($arc_percent); ?>%"></span></div>
                 </div>
+
                 <div class="sun-item">
                     <div class="ico">🌇</div>
                     <div class="tit">Saulriets</div>
@@ -113,30 +133,63 @@ function fmt_time($v,$tz=0){ if(!$v) return '—'; if(is_numeric($v)) return dat
             </div>
         </section>
 
-        <section class="forecast card">
+        <section class="forecast">
             <h2>Prognoze</h2>
             <div class="forecast-grid">
-                <?php if(!empty($days)): foreach($days as $d):
+                <?php
+                function render_forecast_day($d, $tz) {
                     $dt = $d['dt'] ?? $d['date'] ?? null;
                     $date = $dt ? date('d.m.', $dt + $tz) : ($d['date'] ?? '—');
                     $tmin = $d['temp']['min'] ?? $d['main']['temp_min'] ?? null;
                     $tmax = $d['temp']['max'] ?? $d['main']['temp_max'] ?? null;
                     $desc = $d['weather'][0]['description'] ?? $d['description'] ?? '';
                     $ic = $d['weather'][0]['icon'] ?? '';
+                    $icon_html = $ic ? '<img src="' . esc(img_for($ic)) . '" class="d-icon">' : '';
+                    return '
+                    <div class="day-tile">
+                        <div class="d-date">' . esc($date) . '</div>
+                        ' . $icon_html . '
+                        <div class="d-temps">' . (is_null($tmax) ? '—' : round($tmax) . '°') . ' / ' . (is_null($tmin) ? '—' : round($tmin) . '°') . '</div>
+                        <div class="d-desc">' . esc(ucfirst($desc)) . '</div>
+                    </div>
+                    ';
+                }
+                if (!empty($days)) {
+                    foreach ($days as $d) {
+                        echo render_forecast_day($d, $tz);
+                    }
+                } else {
+                    echo '<p>Prognozes dati nav pieejami.</p>';
+                }
                 ?>
-                <div class="day-tile">
-                    <div class="d-date"><?php echo esc($date); ?></div>
-                    <?php if($ic): ?><img src="<?php echo esc(img_for($ic)); ?>" class="d-icon"><?php endif; ?>
-                    <div class="d-temps"><?php echo is_null($tmax)?'—':round($tmax).'°'; ?> / <?php echo is_null($tmin)?'—':round($tmin).'°'; ?></div>
-                    <div class="d-desc"><?php echo esc(ucfirst($desc)); ?></div>
-                </div>
-                <?php endforeach; else: ?>
-                <p>Prognozes dati nav pieejami.</p>
-                <?php endif; ?>
             </div>
         </section>
-
-        <footer class="site-footer">VTDT Sky © <?php echo date('Y'); ?></footer>
-    </main>
 </body>
+
+<script>
+(function(){
+    var key = 'vt_theme';
+    var html = document.documentElement;
+    var btnLight = document.getElementById('theme-light');
+    var btnDark  = document.getElementById('theme-dark');
+
+    function apply(theme){
+        html.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
+        localStorage.setItem(key, theme);
+        if(btnLight) btnLight.classList.toggle('active', theme === 'light');
+        if(btnDark)  btnDark.classList.toggle('active', theme === 'dark');
+        if(btnLight) btnLight.setAttribute('aria-pressed', theme === 'light');
+        if(btnDark)  btnDark.setAttribute('aria-pressed', theme === 'dark');
+    }
+
+    // init from storage or prefers-color-scheme
+    var saved = localStorage.getItem(key);
+    if(saved) apply(saved);
+    else if(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) apply('dark');
+    else apply('light');
+
+    if(btnLight) btnLight.addEventListener('click', function(){ apply('light'); });
+    if(btnDark)  btnDark.addEventListener('click', function(){ apply('dark'); });
+})();
+</script>
 </html>
